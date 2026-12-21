@@ -11,6 +11,30 @@ release notes automatically.
 
 ---
 
+## 1.25.0 - 2026-12-21
+
+Ad blocking fixes from the original PureTV project.
+
+### Improved
+- **Fewer ads to begin with.** Streams now open as the "embed" player, which
+  Twitch sends far fewer ads to, and backups try "frontpage" then "popout".
+- **Smarter ad detection.** PureTV now reads each video piece's own label to
+  decide whether it is an ad, and recognizes more of Twitch's ad markers.
+- **Backups are ready before the first ad.** PureTV sets up spare streams as
+  soon as you start watching and asks them all at once, so a swap during an ad
+  break is faster, and one slow spare no longer holds up the rest.
+- **When every backup has the same ad,** PureTV opens a fresh session to find
+  a clean one instead of giving up.
+- **Backups match your picture better.** During an ad break PureTV picks the
+  sharpest clean stream at your quality and frame rate.
+
+### Fixed
+- **Smoother switches between the main stream and a backup,** with one
+  continuous timeline so the player does not jump or freeze.
+- **Streams in the newer video format** keep playing correctly when ads are cut out.
+- **A held ad break now knows when it should end,** so the wait is tracked
+  instead of open-ended.
+
 ## 1.24.0 - 2026-11-02
 
 Ad blocking fixes from the original PureTV project.

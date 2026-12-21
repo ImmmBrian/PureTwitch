@@ -9,6 +9,7 @@ import io.ktor.client.request.get
 import io.ktor.client.statement.bodyAsText
 import io.ktor.http.encodeURLParameter
 import io.ktor.http.isSuccess
+import kotlin.math.abs
 import kotlin.random.Random
 
 /**
@@ -21,13 +22,8 @@ class StreamResolver(
     private val gqlClient: TwitchGqlClient,
 ) {
     companion object {
-        /**
-         * Player type every app uses for the PRIMARY stream. Twitch targets
-         * `popout` with far fewer ads than the default `site` web player (the
-         * reference userscript forces it for every request), so most streams come
-         * back ad-free before the backup swap is ever needed.
-         */
-        const val PRIMARY_PLAYER_TYPE = "popout"
+        /** Player type every app uses for the PRIMARY stream; see [PlayerTypeOrder]. */
+        const val PRIMARY_PLAYER_TYPE = PlayerTypeOrder.PRIMARY
     }
 
     suspend fun fetchToken(
@@ -143,9 +139,9 @@ object HlsMasterParser {
                     val resolution = attrs["RESOLUTION"] ?: ""
                     val frameRate = attrs["FRAME-RATE"]?.toDoubleOrNull() ?: 0.0
                     val bandwidth = attrs["BANDWIDTH"]?.toLongOrNull() ?: 0L
-                    val nameHint = attrs["VIDEO"] ?: resolution
+                    val nameHint = attrs["VIDEO"] ?: resolution.substringAfter('x')
                     variants += PlaylistVariant(
-                        quality = StreamQuality.fromVariantName(nameHint),
+                        quality = if (isAudioOnly(attrs)) StreamQuality.AUDIO_ONLY else StreamQuality.fromVariantName(nameHint),
                         resolution = resolution,
                         frameRate = frameRate,
                         bandwidth = bandwidth,
@@ -175,23 +171,47 @@ object HlsMasterParser {
         masterPlaylist: String,
         targetResolution: String,
         targetFrameRate: Double,
-    ): String? {
-        val variants = parseVariants(masterPlaylist)
-        if (variants.isEmpty()) return null
+    ): String? = VariantTarget(targetResolution, targetFrameRate).select(parseVariants(masterPlaylist))?.url
 
-        variants.firstOrNull {
-            it.resolution == targetResolution && frameRatesMatch(it.frameRate, targetFrameRate)
-        }?.let { return it.url }
+    /** Apply the same ordering within one master and across clean sessions. */
+    internal class VariantTarget(private val resolution: String, private val fps: Double) {
+        private val pixels = pixelCount(resolution)
+        private val audio = resolution.isBlank()
 
-        variants.firstOrNull { it.resolution == targetResolution }?.let { return it.url }
+        // Twitch can report the same cadence as 59.94 or 60. An unknown target
+        // accepts any cadence. Prefer the fastest in that case.
+        private fun fpsDistance(v: PlaylistVariant): Double = when {
+            audio -> 0.0
+            fps <= 0 -> -v.frameRate
+            v.frameRate <= 0 -> Double.MAX_VALUE
+            else -> abs(v.frameRate - fps).takeIf { it >= 1.0 } ?: 0.0
+        }
 
-        val targetPixels = pixelCount(targetResolution)
-        return variants.minByOrNull { kotlin.math.abs(pixelCount(it.resolution) - targetPixels) }?.url
+        val order = compareBy<PlaylistVariant>(
+            { it.resolution != resolution },
+            { abs(pixelCount(it.resolution) - pixels) },
+            { fpsDistance(it) },
+        )
+
+        fun exact(v: PlaylistVariant) = audio || (v.resolution == resolution && fpsDistance(v) <= 0)
+
+        fun select(variants: List<PlaylistVariant>): PlaylistVariant? = variants
+            .filter { (it.quality == StreamQuality.AUDIO_ONLY) == audio }
+            .minWithOrNull(order.thenByDescending { it.bandwidth })
     }
 
-    private fun frameRatesMatch(a: Double, b: Double): Boolean = kotlin.math.abs(a - b) < 1.0
+    private const val AUDIO_ONLY_GROUP = "audio_only"
 
-    private fun pixelCount(resolution: String): Long {
+    /** Twitch tags the audio-only rendition `VIDEO="audio_only"`; its CODECS also lack a video codec. */
+    private fun isAudioOnly(attrs: Map<String, String>): Boolean {
+        if (attrs["VIDEO"] == AUDIO_ONLY_GROUP) return true
+        val codecs = attrs["CODECS"] ?: return false
+        return VIDEO_CODEC_PREFIXES.none { prefix -> codecs.split(',').any { it.trim().startsWith(prefix) } }
+    }
+
+    private val VIDEO_CODEC_PREFIXES = listOf("avc", "hvc", "hev", "av01", "vp09")
+
+    internal fun pixelCount(resolution: String): Long {
         val parts = resolution.split('x')
         if (parts.size != 2) return 0
         val w = parts[0].trim().toLongOrNull() ?: return 0
